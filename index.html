@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Boussole</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; text-align: center;
+         background: var(--tg-theme-bg-color, #fff); color: var(--tg-theme-text-color, #000); }
+  main { padding: 24px 16px; }
+  #fleche { font-size: 64px; transition: transform .15s linear; display: inline-block; }
+  #cap { font-size: 56px; font-weight: 700; margin: 8px 0 0; }
+  .aide { color: var(--tg-theme-hint-color, #777); font-size: 16px; margin: 6px 0; }
+  #erreur { color: #c00; }
+  button { margin-top: 16px; padding: 12px 20px; font-size: 16px; border: 0; border-radius: 10px;
+           background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
+</style>
+</head>
+<body>
+<main>
+  <div id="fleche">⬆</div>
+  <p id="cap">…</p>
+  <p class="aide" id="tenue">Visez le lieu.</p>
+  <p class="aide" id="lieu">Position : recherche…</p>
+  <p class="aide" id="erreur"></p>
+  <button id="autoriser" hidden></button>
+</main>
+<script>
+// Boussole de Norbert : lit la position et la direction visée, puis les envoie au bot (sendData), qui répond comme
+// /panorama. Tout se calcule dans le téléphone ; cette page n'envoie rien ailleurs qu'à Telegram.
+const tg = window.Telegram.WebApp;
+tg.ready();
+tg.expand();
+const $ = id => document.getElementById(id);
+const deg = r => r * 180 / Math.PI;
+const POINTS = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
+// source, absolue, aPlat : envoyés avec la visée, pour comprendre une direction fausse
+let position = null, cap = null, lisse = null, source = null, absolue = null, aPlat = null;
+
+// Cap (degrés depuis le nord) d'après l'orientation absolue (alpha, beta, gamma en radians, convention W3C) :
+// téléphone à plat, la direction du haut du téléphone ; debout, celle de l'appareil photo arrière. On garde l'axe le
+// plus proche de l'horizontale.
+function calculer(a, b, g) {
+  const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+  const haut = [-sA * cB, cA * cB];                                 // axe +Y (haut) : est, nord
+  const dos = [-cA * sG - sA * sB * cG, -sA * sG + cA * sB * cG];   // axe -Z (dos) : est, nord
+  const aPlat = Math.hypot(...haut) >= Math.hypot(...dos);
+  const [est, nord] = aPlat ? haut : dos;
+  return { cap: (deg(Math.atan2(est, nord)) + 360) % 360, aPlat };
+}
+
+function montrer(valeur, plat) {
+  aPlat = plat === undefined ? null : plat;
+  // Lissage sur le cercle (359° et 1° font 0°, pas 180°)
+  const x = Math.sin(valeur * Math.PI / 180), y = Math.cos(valeur * Math.PI / 180);
+  lisse = lisse ? [lisse[0] * 0.7 + x * 0.3, lisse[1] * 0.7 + y * 0.3] : [x, y];
+  cap = (deg(Math.atan2(lisse[0], lisse[1])) + 360) % 360;
+  $("cap").textContent = `${Math.round(cap)}° ${POINTS[Math.round(cap / 45) % 8]}`;
+  $("fleche").style.transform = `rotate(${-cap}deg)`;
+  if (aPlat !== null)
+    $("tenue").textContent = aPlat ? "À plat : pointez le haut du téléphone vers le lieu."
+                                   : "Debout : visez le lieu avec l'appareil photo.";
+  pret();
+}
+
+function pret() {
+  if (position && cap !== null) tg.MainButton.setParams({ text: "Envoyer à Norbert", is_active: true }).show();
+}
+
+function situer(lat, lon, precision) {
+  position = { lat, lon, precision };
+  $("lieu").textContent = "Position : " + (precision ? `± ${Math.round(precision)} m` : "reçue");
+  pret();
+}
+
+function erreur(texte) { $("erreur").textContent = texte; }
+
+function bouton(texte, action) {
+  const b = $("autoriser");
+  b.textContent = texte;
+  b.hidden = false;
+  b.onclick = () => { b.hidden = true; action(); };
+}
+
+// --- Position : celle de Telegram (Bot API 8.0), sinon celle du navigateur ---
+function positionNavigateur() {
+  if (!navigator.geolocation) return erreur("Ce téléphone ne donne pas sa position.");
+  navigator.geolocation.watchPosition(p => situer(p.coords.latitude, p.coords.longitude, p.coords.accuracy),
+    () => erreur("Position refusée : autorisez-la pour Telegram dans les réglages du téléphone."),
+    { enableHighAccuracy: true });
+}
+
+function positionTelegram() {
+  const lm = tg.LocationManager;
+  lm.init(() => {
+    if (!lm.isLocationAvailable) return positionNavigateur();
+    const lire = () => lm.getLocation(d => {
+      if (d) return situer(d.latitude, d.longitude, d.horizontal_accuracy);
+      erreur("Position refusée.");
+      bouton("Ouvrir les réglages de position", () => lm.openSettings());
+    });
+    lire();
+    setInterval(lire, 4000);  // la précision s'améliore les premières secondes
+  });
+}
+
+// --- Direction : celle de Telegram (absolue), sinon celle du navigateur ---
+function directionNavigateur() {
+  if ("ondeviceorientationabsolute" in window) {  // Android
+    window.addEventListener("deviceorientationabsolute", e => {
+      source = "navigateur"; absolue = e.absolute;
+      if (e.alpha !== null) { const r = calculer(e.alpha * Math.PI / 180, e.beta * Math.PI / 180, e.gamma * Math.PI / 180); montrer(r.cap, r.aPlat); }
+    });
+    return;
+  }
+  const ecouter = () => window.addEventListener("deviceorientation", e => {  // iPhone
+    if (typeof e.webkitCompassHeading === "number") { source = "navigateur (iPhone)"; absolue = true; montrer(e.webkitCompassHeading); }
+  });
+  if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission)
+    bouton("Autoriser la boussole", () => DeviceOrientationEvent.requestPermission()
+      .then(r => r === "granted" ? ecouter() : erreur("Boussole refusée.")).catch(() => erreur("Boussole refusée.")));
+  else ecouter();
+}
+
+function directionTelegram() {
+  const o = tg.DeviceOrientation;
+  let relative = false;
+  tg.onEvent("deviceOrientationChanged", () => {
+    if (!o.absolute) {  // ce téléphone ne donne pas le nord à Telegram : on passe au navigateur, une fois
+      if (!relative) { relative = true; o.stop(); directionNavigateur(); }
+      return;
+    }
+    source = "telegram"; absolue = true;
+    const r = calculer(o.alpha, o.beta, o.gamma);
+    montrer(r.cap, r.aPlat);
+  });
+  tg.onEvent("deviceOrientationFailed", () => directionNavigateur());
+  o.start({ refresh_rate: 100, need_absolute: true });
+}
+
+tg.MainButton.setParams({ text: "Recherche de la position et du cap…", is_active: false }).show();
+tg.MainButton.onClick(() => {
+  if (!position || cap === null) return;
+  tg.sendData(JSON.stringify({ lat: +position.lat.toFixed(6), lon: +position.lon.toFixed(6), cap: Math.round(cap),
+                               precision: position.precision ? Math.round(position.precision) : null,
+                               source, absolue, a_plat: aPlat }));
+});
+
+const recent = tg.isVersionAtLeast && tg.isVersionAtLeast("8.0");
+recent ? positionTelegram() : positionNavigateur();
+recent ? directionTelegram() : directionNavigateur();
+</script>
+</body>
+</html>
