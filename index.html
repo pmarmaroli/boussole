@@ -132,7 +132,9 @@ function directionTelegram() {
       return;
     }
     source = "telegram"; absolue = true;
-    const r = calculer(o.alpha, o.beta, o.gamma);
+    // Telegram iPhone donne pour alpha le cap de CoreMotion, compté dans le sens des aiguilles d'une montre ; la
+    // convention W3C de calculer() tourne dans l'autre sens. Sans ce signe, viser 316° envoyait 39° (02/12/2026).
+    const r = calculer(tg.platform === "ios" ? -o.alpha : o.alpha, o.beta, o.gamma);
     montrer(r.cap, r.aPlat);
   });
   tg.onEvent("deviceOrientationFailed", () => directionNavigateur());
