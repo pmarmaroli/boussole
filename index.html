@@ -13,6 +13,10 @@
   #cap { font-size: 56px; font-weight: 700; margin: 8px 0 0; }
   .aide { color: var(--tg-theme-hint-color, #777); font-size: 16px; margin: 6px 0; }
   #erreur { color: #c00; }
+  /* Couleur de toute la page selon la précision de la position, lisible d'un coup d'œil (en voiture) */
+  body.bon { background: #1b8a3a; } body.moyen { background: #e08a00; } body.mauvais { background: #c62828; }
+  body.bon, body.moyen, body.mauvais, body[class] .aide { color: #fff; }
+  body[class] #erreur { color: #fff; font-weight: 700; }
   button { margin-top: 16px; padding: 12px 20px; font-size: 16px; border: 0; border-radius: 10px;
            background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
 </style>
@@ -68,9 +72,19 @@ function pret() {
   if (position && cap !== null) tg.MainButton.setParams({ text: "Envoyer à Norbert", is_active: true }).show();
 }
 
+// Précision de la position, en mètres : verte jusqu'à BONNE_M, orange jusqu'à MOYENNE_M (ou inconnue), rouge au-delà.
+// À 125 m d'un bâtiment, 20 m d'erreur décalent sa direction d'environ 9°, 50 m d'environ 22° (Norbert tolère 8° au
+// moins). Seuils estimés le 05/12/2026, à revoir avec les essais.
+const BONNE_M = 20, MOYENNE_M = 50;
+
 function situer(lat, lon, precision) {
   position = { lat, lon, precision };
-  $("lieu").textContent = "Position : " + (precision ? `± ${Math.round(precision)} m` : "reçue");
+  $("lieu").textContent = "Position : " + (precision ? `± ${Math.round(precision)} m` : "précision inconnue");
+  const niveau = !precision ? "moyen" : precision <= BONNE_M ? "bon" : precision <= MOYENNE_M ? "moyen" : "mauvais";
+  // Une vibration quand la position devient précise : on le sait sans regarder l'écran
+  if (niveau === "bon" && document.body.className !== "bon" && tg.isVersionAtLeast && tg.isVersionAtLeast("6.1"))
+    tg.HapticFeedback.notificationOccurred("success");
+  document.body.className = niveau;
   pret();
 }
 
